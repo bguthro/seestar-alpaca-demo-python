@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { AlertCircle, CheckCircle, Loader, Navigation, Compass } from 'lucide-react';
 import '../styles/TelescopeControl.css';
 
@@ -14,16 +14,7 @@ function TelescopeControl({ apiBaseUrl }) {
   const [status, setStatus] = useState(null);
   const [slewing, setSlewing] = useState(false);
 
-  useEffect(() => {
-    loadPosition();
-    loadTrackingStatus();
-    const interval = setInterval(() => {
-      loadPosition();
-    }, 2000);
-    return () => clearInterval(interval);
-  }, []);
-
-  const loadPosition = async () => {
+  const loadPosition = useCallback(async () => {
     try {
       const response = await fetch(`${apiBaseUrl}/api/telescope/position`);
       const data = await response.json();
@@ -32,9 +23,9 @@ function TelescopeControl({ apiBaseUrl }) {
     } catch (error) {
       console.error('Failed to load position:', error);
     }
-  };
+  }, [apiBaseUrl]);
 
-  const loadTrackingStatus = async () => {
+  const loadTrackingStatus = useCallback(async () => {
     try {
       const response = await fetch(`${apiBaseUrl}/api/telescope/tracking`);
       const data = await response.json();
@@ -42,7 +33,16 @@ function TelescopeControl({ apiBaseUrl }) {
     } catch (error) {
       console.error('Failed to load tracking status:', error);
     }
-  };
+  }, [apiBaseUrl]);
+
+  useEffect(() => {
+    loadPosition();
+    loadTrackingStatus();
+    const interval = setInterval(() => {
+      loadPosition();
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [loadPosition, loadTrackingStatus]);
 
   const handleGoTo = async () => {
     if (!targetRa || !targetDec) {

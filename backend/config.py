@@ -17,10 +17,15 @@ class Config:
     ALPACA_PORT = int(os.getenv('ALPACA_PORT', '11111'))
     ALPACA_TIMEOUT = 10
     
+    # Device Settings (SeeStar)
+    DEVICE_HOST = os.getenv('DEVICE_HOST', 'seestar.local')
+    DEVICE_PORT = int(os.getenv('DEVICE_PORT', '32323'))
+    
     # Server Settings
     DEBUG = os.getenv('DEBUG', 'False') == 'True'
     HOST = os.getenv('HOST', '0.0.0.0')
     PORT = int(os.getenv('PORT', '8000'))
+    TRUSTED_HOSTS = os.getenv('TRUSTED_HOSTS', '*').split(',')
     
     # CORS Settings
     CORS_ORIGINS = os.getenv('CORS_ORIGINS', '*').split(',')

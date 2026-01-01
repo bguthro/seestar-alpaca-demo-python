@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Telescope, Camera, Settings } from 'lucide-react';
+import { Navigation2, Camera, Settings } from 'lucide-react';
 import '../App.css';
 
 function Navigation({ connected }) {
@@ -12,7 +12,7 @@ function Navigation({ connected }) {
     <nav className="app-nav">
       <div className="nav-content">
         <div className="nav-title">
-          <Telescope size={28} />
+          <Navigation2 size={28} />
           SeeStar S50 Control
         </div>
         <ul className="nav-links">
@@ -41,7 +41,7 @@ function Navigation({ connected }) {
               className={`nav-link ${isActive('/telescope') ? 'active' : ''}`}
               style={{ opacity: connected ? 1 : 0.5, pointerEvents: connected ? 'auto' : 'none' }}
             >
-              <Telescope size={20} style={{ display: 'inline', marginRight: '8px' }} />
+              <Navigation2 size={20} style={{ display: 'inline', marginRight: '8px' }} />
               Telescope
             </Link>
           </li>

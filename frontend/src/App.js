@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import Navigation from './components/Navigation';
 import DeviceConnection from './pages/DeviceConnection';
@@ -8,15 +8,23 @@ import './App.css';
 
 function App() {
   const [connected, setConnected] = useState(false);
-  const [apiBaseUrl] = useState(process.env.REACT_APP_API_URL || 'http://localhost:8000');
+  const [deviceHost, setDeviceHost] = useState(null);
+  const [devicePort, setDevicePort] = useState(null);
+  
+  // Construct API URL based on current window location
+  const getApiBaseUrl = () => {
+    const env = process.env.REACT_APP_API_URL;
+    if (env) return env;
+    
+    // Use the current hostname/IP with port 8000
+    const protocol = window.location.protocol;
+    const hostname = window.location.hostname;
+    return `${protocol}//${hostname}:8000`;
+  };
+  
+  const [apiBaseUrl] = useState(getApiBaseUrl());
 
-  useEffect(() => {
-    checkConnection();
-    const interval = setInterval(checkConnection, 5000);
-    return () => clearInterval(interval);
-  }, []);
-
-  const checkConnection = async () => {
+  const checkConnection = useCallback(async () => {
     try {
       const response = await fetch(`${apiBaseUrl}/api/health`);
       const data = await response.json();
@@ -24,7 +32,13 @@ function App() {
     } catch (error) {
       setConnected(false);
     }
-  };
+  }, [apiBaseUrl]);
+
+  useEffect(() => {
+    checkConnection();
+    const interval = setInterval(checkConnection, 5000);
+    return () => clearInterval(interval);
+  }, [checkConnection]);
 
   return (
     <Router>
@@ -36,7 +50,11 @@ function App() {
               path="/" 
               element={
                 <DeviceConnection 
-                  onConnected={() => setConnected(true)}
+                  onConnected={(host, port) => {
+                    setConnected(true);
+                    setDeviceHost(host);
+                    setDevicePort(port);
+                  }}
                   apiBaseUrl={apiBaseUrl}
                 />
               }
@@ -45,7 +63,7 @@ function App() {
               path="/camera" 
               element={
                 connected ? (
-                  <CameraControl apiBaseUrl={apiBaseUrl} />
+                  <CameraControl apiBaseUrl={apiBaseUrl} deviceHost={deviceHost} devicePort={devicePort} />
                 ) : (
                   <div className="not-connected">Please connect to a device first</div>
                 )

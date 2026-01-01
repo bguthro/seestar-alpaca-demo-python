@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { AlertCircle, CheckCircle, Loader, Pause, Play, Download } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { AlertCircle, CheckCircle, Loader, Pause, Play, Download, AlertTriangle } from 'lucide-react';
 import '../styles/CameraControl.css';
 
 function CameraControl({ apiBaseUrl }) {
@@ -11,20 +11,29 @@ function CameraControl({ apiBaseUrl }) {
   const [loading, setLoading] = useState(false);
   const [image, setImage] = useState(null);
   const [capabilities, setCapabilities] = useState(null);
+  const [alpacaLimitationDetected, setAlpacaLimitationDetected] = useState(false);
+  const [deviceHost, setDeviceHost] = useState(null);
+  const [devicePort, setDevicePort] = useState(null);
 
+  // Load device configuration on mount
   useEffect(() => {
-    loadCapabilities();
-  }, []);
+    const loadDeviceConfig = async () => {
+      try {
+        const response = await fetch(`${apiBaseUrl}/api/devices/config`);
+        const config = await response.json();
+        setDeviceHost(config.host);
+        setDevicePort(config.port.toString());
+      } catch (error) {
+        console.error('Failed to load device config:', error);
+        // Fallback to defaults
+        setDeviceHost('seestar.local');
+        setDevicePort('32323');
+      }
+    };
+    loadDeviceConfig();
+  }, [apiBaseUrl]);
 
-  useEffect(() => {
-    let interval;
-    if (exposing) {
-      interval = setInterval(checkExposureStatus, 500);
-    }
-    return () => clearInterval(interval);
-  }, [exposing]);
-
-  const loadCapabilities = async () => {
+  const loadCapabilities = useCallback(async () => {
     try {
       const response = await fetch(`${apiBaseUrl}/api/camera/capabilities`);
       const data = await response.json();
@@ -32,9 +41,20 @@ function CameraControl({ apiBaseUrl }) {
     } catch (error) {
       console.error('Failed to load capabilities:', error);
     }
-  };
+  }, [apiBaseUrl]);
+  const getImage = useCallback(async () => {
+    try {
+      const query = deviceHost && devicePort ? `?host=${deviceHost}&port=${devicePort}` : '';
+      const response = await fetch(`${apiBaseUrl}/api/camera/image${query}`);
+      const data = await response.json();
+      setImage(data);
+    } catch (error) {
+      console.error('Failed to get image:', error);
+      setStatus({ type: 'error', message: `Failed to get image: ${error.message}` });
+    }
+  }, [apiBaseUrl, deviceHost, devicePort]);
 
-  const checkExposureStatus = async () => {
+  const checkExposureStatus = useCallback(async () => {
     try {
       const response = await fetch(`${apiBaseUrl}/api/camera/exposure-status`);
       const data = await response.json();
@@ -46,21 +66,66 @@ function CameraControl({ apiBaseUrl }) {
     } catch (error) {
       console.error('Failed to check exposure status:', error);
     }
+  }, [apiBaseUrl, getImage]);
+
+  useEffect(() => {
+    loadCapabilities();
+  }, [loadCapabilities]);
+
+  useEffect(() => {
+    let interval;
+    if (exposing) {
+      interval = setInterval(checkExposureStatus, 500);
+    }
+    return () => clearInterval(interval);
+  }, [exposing, checkExposureStatus]);
+
+  const updateGain = async (newGain) => {
+    setGain(newGain);
+    try {
+      await fetch(`${apiBaseUrl}/api/camera/gain?gain=${newGain}`, {
+        method: 'POST'
+      });
+    } catch (error) {
+      console.error('Failed to set gain:', error);
+    }
   };
 
   const startExposure = async () => {
     setLoading(true);
     setStatus(null);
     try {
-      const response = await fetch(`${apiBaseUrl}/api/camera/expose?duration=${exposureTime / 1000}&light_frame=true`, {
+      const query = deviceHost && devicePort 
+        ? `?duration=${exposureTime / 1000}&light_frame=true&host=${deviceHost}&port=${devicePort}`
+        : `?duration=${exposureTime / 1000}&light_frame=true`;
+      const response = await fetch(`${apiBaseUrl}/api/camera/expose${query}`, {
         method: 'POST'
       });
       if (response.ok) {
-        setExposing(true);
-        setExposureProgress(0);
-        setStatus({ type: 'success', message: 'Exposure started' });
+        const data = await response.json();
+        // Check if the returned exposure_id is a placeholder (indicates Alpaca limitation)
+        if (data.exposure_id && data.exposure_id.includes('placeholder')) {
+          setAlpacaLimitationDetected(true);
+          setStatus({ 
+            type: 'warning', 
+            message: 'Seestar driver does not support Alpaca exposure control. See warning below.' 
+          });
+        } else {
+          setExposing(true);
+          setExposureProgress(0);
+          setStatus({ type: 'success', message: 'Exposure started' });
+        }
       } else {
-        setStatus({ type: 'error', message: 'Failed to start exposure' });
+        const errorData = await response.json().catch(() => ({}));
+        if (errorData.detail && errorData.detail.includes('does not expose')) {
+          setAlpacaLimitationDetected(true);
+          setStatus({ 
+            type: 'warning', 
+            message: 'Seestar driver does not support Alpaca exposure control. See warning below.' 
+          });
+        } else {
+          setStatus({ type: 'error', message: 'Failed to start exposure' });
+        }
       }
     } catch (error) {
       setStatus({ type: 'error', message: error.message });
@@ -86,27 +151,6 @@ function CameraControl({ apiBaseUrl }) {
     }
   };
 
-  const getImage = async () => {
-    try {
-      const response = await fetch(`${apiBaseUrl}/api/camera/image`);
-      const data = await response.json();
-      setImage(data);
-    } catch (error) {
-      console.error('Failed to get image:', error);
-    }
-  };
-
-  const updateGain = async (newGain) => {
-    setGain(newGain);
-    try {
-      await fetch(`${apiBaseUrl}/api/camera/gain?gain=${newGain}`, {
-        method: 'POST'
-      });
-    } catch (error) {
-      console.error('Failed to set gain:', error);
-    }
-  };
-
   const updateExposureTime = async (newTime) => {
     setExposureTime(newTime);
     try {
@@ -122,6 +166,28 @@ function CameraControl({ apiBaseUrl }) {
     <div className="camera-control">
       <div className="control-panel">
         <h1>Camera Control</h1>
+
+        {alpacaLimitationDetected && (
+          <div className="alpaca-limitation-warning">
+            <AlertTriangle size={24} />
+            <div className="warning-content">
+              <h3>Camera Control Unavailable</h3>
+              <p>
+                The Seestar S50 ASCOM Alpaca driver does not support standard camera exposure 
+                control via Alpaca. Exposure start/stop endpoints are not available on this device.
+              </p>
+              <p className="warning-alternatives">
+                <strong>To control exposures, use:</strong>
+                <br />• The Seestar mobile app or desktop software
+                <br />• The device's physical controls
+                <br />• Seestar's proprietary API (if available)
+              </p>
+              <p className="warning-more-info">
+                For more details, see <code>ALPACA_API_LIMITATION.md</code> in the project root.
+              </p>
+            </div>
+          </div>
+        )}
 
         <div className="preview-section">
           {image ? (
@@ -226,6 +292,14 @@ function CameraControl({ apiBaseUrl }) {
                 Stop Exposure
               </button>
             )}
+            <button
+              onClick={getImage}
+              disabled={loading || exposing}
+              className="btn btn-secondary"
+            >
+              {loading ? <Loader className="spinner" /> : <Download size={20} />}
+              Fetch Image
+            </button>
           </div>
 
           {status && (

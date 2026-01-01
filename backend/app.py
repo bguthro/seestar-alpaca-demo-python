@@ -45,6 +45,13 @@ def create_app():
         allow_headers=["*"],
     )
     
+    # Configure TrustedHost middleware to allow off-box access
+    from fastapi.middleware.trustedhost import TrustedHostMiddleware
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=Config.TRUSTED_HOSTS
+    )
+    
     return app
 
 

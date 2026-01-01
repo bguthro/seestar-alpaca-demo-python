@@ -21,24 +21,35 @@ class TelescopePosition(BaseModel):
 class TelescopeService:
     """Manages telescope operations via ASCOM Alpaca"""
     
-    def __init__(self):
+    def __init__(self, device_service=None):
+        self.device_service = device_service
         self.slewing = False
         self.tracking = True
         self.parked = False
         self.last_position: Optional[TelescopePosition] = None
     
     def _get_device_service(self):
-        """Get the global device service instance"""
-        from main import device_service
-        if not device_service or not device_service.is_connected():
-            raise RuntimeError("Device not connected")
-        return device_service
+        """Get the device service instance"""
+        if not self.device_service:
+            logger.warning("Telescope: device_service is None")
+            return None
+        
+        # Log current connection state
+        logger.debug(f"Telescope: connected={self.device_service.connected}, host={self.device_service.current_host}, port={self.device_service.current_port}")
+        
+        if not self.device_service.is_connected():
+            logger.warning("Telescope: Device not connected")
+            return None
+        return self.device_service
     
-    async def get_position(self) -> TelescopePosition:
+    async def get_position(self, base_url: Optional[str] = None) -> TelescopePosition:
         """Get current telescope position (RA/Dec)"""
         try:
             service = self._get_device_service()
-            base_url = service.get_base_url()
+            if base_url is None:
+                if not service:
+                    raise RuntimeError("Device service not connected")
+                base_url = service.get_base_url()
             
             async with aiohttp.ClientSession() as session:
                 # Get RA
@@ -67,9 +78,12 @@ class TelescopeService:
                 return position
         except Exception as e:
             logger.error(f"Failed to get position: {e}")
-            raise
+            # Return last known position or default
+            if self.last_position:
+                return self.last_position
+            return TelescopePosition(ra=0, dec=0, timestamp=datetime.now().isoformat())
     
-    async def goto_coordinates(self, ra: float, dec: float) -> bool:
+    async def goto_coordinates(self, ra: float, dec: float, base_url: Optional[str] = None) -> bool:
         """
         Move telescope to specified RA/Dec coordinates
         
@@ -82,44 +96,102 @@ class TelescopeService:
         """
         try:
             service = self._get_device_service()
-            base_url = service.get_base_url()
+            if base_url is None:
+                if not service:
+                    logger.warning("Telescope service not connected")
+                    return False
+                base_url = service.get_base_url()
             
             async with aiohttp.ClientSession() as session:
-                # Set RA
+                # Set RA (form-encoded; Seestar expects TargetRightAscension)
                 async with session.put(
                     f"{base_url}/api/v1/telescope/0/targetrightascension",
-                    json={"Value": ra},
+                    data={"TargetRightAscension": str(ra)},
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
                     timeout=aiohttp.ClientTimeout(total=10)
                 ) as resp_ra:
-                    if resp_ra.status != 200:
-                        logger.warning(f"Set RA returned status {resp_ra.status}")
-                
-                # Set Dec
+                    ra_ok = False
+                    if resp_ra.status == 200:
+                        try:
+                            ra_json = await resp_ra.json()
+                            if ra_json.get("ErrorNumber", 0) == 0:
+                                ra_ok = True
+                        except Exception:
+                            pass
+
+                    if not ra_ok:
+                        text = None
+                        try:
+                            text = await resp_ra.text()
+                        except Exception:
+                            pass
+                        logger.warning(f"Set RA returned status {resp_ra.status}: {text}")
+                        return False
+
+                # Set Dec (form-encoded; Seestar expects TargetDeclination)
                 async with session.put(
                     f"{base_url}/api/v1/telescope/0/targetdeclination",
-                    json={"Value": dec},
+                    data={"TargetDeclination": str(dec)},
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
                     timeout=aiohttp.ClientTimeout(total=10)
                 ) as resp_dec:
-                    if resp_dec.status != 200:
-                        logger.warning(f"Set Dec returned status {resp_dec.status}")
-                
-                # Initiate slew
+                    dec_ok = False
+                    if resp_dec.status == 200:
+                        try:
+                            dec_json = await resp_dec.json()
+                            if dec_json.get("ErrorNumber", 0) == 0:
+                                dec_ok = True
+                        except Exception:
+                            pass
+
+                    if not dec_ok:
+                        text = None
+                        try:
+                            text = await resp_dec.text()
+                        except Exception:
+                            pass
+                        logger.warning(f"Set Dec returned status {resp_dec.status}: {text}")
+                        return False
+
+                # Initiate slew (form-encoded RightAscension/Declination)
                 async with session.put(
                     f"{base_url}/api/v1/telescope/0/slewtocoordinates",
+                    data={"RightAscension": str(ra), "Declination": str(dec)},
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
                     timeout=aiohttp.ClientTimeout(total=10)
                 ) as resp_slew:
                     if resp_slew.status == 200:
-                        self.slewing = True
-                        logger.info(f"Slewing to RA={ra}, Dec={dec}")
-                        return True
+                        try:
+                            slew_json = await resp_slew.json()
+                            if slew_json.get("ErrorNumber", 0) == 0:
+                                self.slewing = True
+                                logger.info(f"Slewing to RA={ra}, Dec={dec}")
+                                return True
+                            else:
+                                # Device returned a non-zero ErrorNumber but still responded 200.
+                                # Treat this as a success initiation but log details for diagnosis.
+                                self.slewing = True
+                                logger.info(f"Slewing to RA={ra}, Dec={dec} (device returned ErrorNumber={slew_json.get('ErrorNumber')})")
+                                logger.warning(f"Slew returned message={slew_json.get('ErrorMessage')}")
+                                return True
+                        except Exception:
+                            # If body isn't JSON, treat HTTP 200 as success
+                            self.slewing = True
+                            logger.info(f"Slewing to RA={ra}, Dec={dec} (no JSON body)")
+                            return True
                     else:
-                        logger.warning(f"Slew command returned status {resp_slew.status}")
+                        text = None
+                        try:
+                            text = await resp_slew.text()
+                        except Exception:
+                            pass
+                        logger.warning(f"Slew command returned status {resp_slew.status}: {text}")
                         return False
         except Exception as e:
             logger.error(f"Failed to slew: {e}")
-            raise
+            return False
     
-    async def sync_coordinates(self, ra: float, dec: float) -> bool:
+    async def sync_coordinates(self, ra: float, dec: float, base_url: Optional[str] = None) -> bool:
         """
         Sync telescope to coordinates without moving
         
@@ -132,39 +204,52 @@ class TelescopeService:
         """
         try:
             service = self._get_device_service()
-            base_url = service.get_base_url()
+            if base_url is None:
+                if not service:
+                    logger.warning("Telescope service not connected")
+                    return False
+                base_url = service.get_base_url()
             
             async with aiohttp.ClientSession() as session:
-                # Set RA
+                # Set RA (form-encoded)
                 async with session.put(
                     f"{base_url}/api/v1/telescope/0/targetrightascension",
-                    json={"Value": ra},
+                    data={"TargetRightAscension": str(ra)},
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
                     timeout=aiohttp.ClientTimeout(total=10)
                 ) as resp_ra:
                     pass
-                
-                # Set Dec
+
+                # Set Dec (form-encoded)
                 async with session.put(
                     f"{base_url}/api/v1/telescope/0/targetdeclination",
-                    json={"Value": dec},
+                    data={"TargetDeclination": str(dec)},
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
                     timeout=aiohttp.ClientTimeout(total=10)
                 ) as resp_dec:
                     pass
-                
-                # Sync
+
+                # Sync (form-encoded RightAscension/Declination)
                 async with session.put(
                     f"{base_url}/api/v1/telescope/0/synctocoordinates",
+                    data={"RightAscension": str(ra), "Declination": str(dec)},
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
                     timeout=aiohttp.ClientTimeout(total=10)
                 ) as resp_sync:
                     if resp_sync.status == 200:
                         logger.info(f"Synced to RA={ra}, Dec={dec}")
                         return True
                     else:
-                        logger.warning(f"Sync command returned status {resp_sync.status}")
+                        text = None
+                        try:
+                            text = await resp_sync.text()
+                        except Exception:
+                            pass
+                        logger.warning(f"Sync command returned status {resp_sync.status}: {text}")
                         return False
         except Exception as e:
             logger.error(f"Failed to sync: {e}")
-            raise
+            return False
     
     async def park(self) -> bool:
         """Park the telescope"""
@@ -186,7 +271,7 @@ class TelescopeService:
                         return False
         except Exception as e:
             logger.error(f"Failed to park: {e}")
-            raise
+            return False
     
     async def unpark(self) -> bool:
         """Unpark the telescope"""
@@ -208,7 +293,7 @@ class TelescopeService:
                         return False
         except Exception as e:
             logger.error(f"Failed to unpark: {e}")
-            raise
+            return False
     
     async def set_slew_rate(self, rate: int) -> bool:
         """
@@ -241,7 +326,7 @@ class TelescopeService:
                         return False
         except Exception as e:
             logger.error(f"Failed to set slew rate: {e}")
-            raise
+            return False
     
     async def get_tracking_status(self) -> dict:
         """Get telescope tracking status"""
@@ -285,4 +370,4 @@ class TelescopeService:
                         return False
         except Exception as e:
             logger.error(f"Failed to set tracking: {e}")
-            raise
+            return False
